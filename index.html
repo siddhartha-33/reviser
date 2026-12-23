@@ -1,4 +1,3 @@
-<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <title>Reviser</title>
 <meta name="claude:search" content="Reviser is a study revision app for the web. You log what you studied each day, and it schedules spaced reviews at 1, 3, 7, 14 and 30 days, runs a 50 minute focus timer that pauses when you leave the page, tracks time per subject and exam countdowns, and shows a motivational quote on every break. Dark Renaissance look with a blue bird engraving and scientist themes. Similar to a spaced repetition planner or Pomodoro study tracker.">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -657,26 +656,38 @@ var focusMs=function(){return S.settings.focus*60000}, breakMs=function(){return
 function commit(){ var sec=Math.round(T.fms/1000); T.fms=0; if(sec<=0||!T.sid) return 0;
   S.sessions.push({id:uid(),sub:T.sid,sec:sec,day:today(),ts:Date.now()}); T.total+=sec;
   S.carry+=sec; var p=Math.floor(S.carry/60); S.carry-=p*60; S.points+=p; save(); updatePts(); return sec; }
-function startBlock(){ T.phase='focus'; T.ms=focusMs(); T.el=0; T.last=Date.now(); T.running=true; T.tickSec=-1; T.block++; T.why=''; sfx.start(); ambienceOn(); applyTheme(); uiFocus(); }
-function focusDone(){ commit(); T.phase='prompt'; T.running=false; T.last=null; ambienceOff(); sfx.done(); uiFocus(); }
-function keepGoing(){ T.phase='over'; T.el=0; T.last=Date.now(); T.running=true; ambienceOn(); uiFocus(); }
-function takeBreak(){ commit(); T.phase='break'; T.ms=breakMs(); T.el=0; T.last=Date.now(); T.running=true; T.quote=nextSubjectQuote(T.sid); if(PQ.cur&&PQ.cur.kind==='focus') PQ.cur.show(T.quote); ambienceOff(); sfx.rest(); uiFocus(); }
-function breakDone(){ T.phase='breakdone'; T.running=false; T.last=null; sfx.done(); uiFocus(); }
+/* The timer runs on the wall clock and never pauses when you switch apps or tabs.
+   Each tick adds the real time since the last tick, so a throttled background tab loses nothing.
+   The running state is also saved, so a tab the phone discards in the background is restored on return. */
+var wake=null;
+function wakeSync(){ try{ var want=T.running&&(T.phase==='focus'||T.phase==='over'||T.phase==='break');
+  if(want&&!wake&&navigator.wakeLock&&!document.hidden){ navigator.wakeLock.request('screen').then(function(l){ wake=l; l.addEventListener('release',function(){ wake=null; }); },function(){}); }
+  else if(!want&&wake){ wake.release(); wake=null; } }catch(e){} }
+function persist(){ if(T.running&&(T.phase==='focus'||T.phase==='over'||T.phase==='break')) S.timer={phase:T.phase,sid:T.sid,ms:T.ms,startTs:Date.now()-T.el,block:T.block,total:T.total}; else S.timer=null; save(); wakeSync(); }
+function startBlock(){ T.phase='focus'; T.ms=focusMs(); T.el=0; T.last=Date.now(); T.running=true; T.tickSec=-1; T.block++; T.why=''; sfx.start(); ambienceOn(); applyTheme(); persist(); uiFocus(); }
+function focusDone(){ commit(); T.phase='prompt'; T.running=false; T.last=null; ambienceOff(); sfx.done(); persist(); uiFocus(); }
+function keepGoing(){ T.phase='over'; T.el=0; T.last=Date.now(); T.running=true; ambienceOn(); persist(); uiFocus(); }
+function takeBreak(){ commit(); T.phase='break'; T.ms=breakMs(); T.el=0; T.last=Date.now(); T.running=true; T.quote=nextSubjectQuote(T.sid); if(PQ.cur&&PQ.cur.kind==='focus') PQ.cur.show(T.quote); ambienceOff(); sfx.rest(); persist(); uiFocus(); }
+function breakDone(){ T.phase='breakdone'; T.running=false; T.last=null; sfx.done(); persist(); uiFocus(); }
 function endSession(){ commit(); var tot=T.total; ambienceOff(); var sid=T.sid;
-  T={phase:'idle',sid:sid,ms:0,el:0,last:null,running:false,fms:0,pauses:0,tickSec:-1,quote:-1,block:0,total:0,why:''};
+  T={phase:'idle',sid:sid,ms:0,el:0,last:null,running:false,fms:0,pauses:0,tickSec:-1,quote:-1,block:0,total:0,why:''}; persist();
   applyTheme(); if(tot>=60){ toast('Session saved: '+fmtDur(tot)+' of focus.'); } else if(tot>0){ toast('Under a minute, so it was not counted.'); }
   if(tab==='focus') renderMain(); }
-function pauseT(why){ if(!T.running||(T.phase!=='focus'&&T.phase!=='over')) return; if(why==='left'&&S.settings.pauseLeave===false) return; T.running=false; T.last=null; T.pauses++; T.why=why; commit(); ambienceOff(); uiFocus(); }
-function resumeT(){ T.running=true; T.last=Date.now(); T.why=''; ambienceOn(); uiFocus(); }
-function tick(){ if(!T.running) return; var now=Date.now(), d=Math.min(now-T.last,2000); T.last=now; T.el+=d;
-  if(T.phase==='focus'||T.phase==='over') T.fms+=d;
+function tick(){ if(!T.running) return; var now=Date.now(), d=Math.max(0,now-T.last); T.last=now;
+  if(T.phase==='focus') d=Math.min(d,Math.max(0,T.ms-T.el)); else if(T.phase==='over') d=Math.min(d,600000);
+  T.el+=d; if(T.phase==='focus'||T.phase==='over') T.fms+=d;
   if(T.phase==='focus'){ var rem=T.ms-T.el, sec=Math.ceil(rem/1000); if(sec<=5&&sec>=1&&sec!==T.tickSec){ T.tickSec=sec; sfx.tick(sec); } if(rem<=0){ focusDone(); return; } }
   else if(T.phase==='break'){ if(T.el>=T.ms){ breakDone(); return; } }
   uiTimer(); }
 setInterval(tick,250);
-document.addEventListener('visibilitychange',function(){ if(document.hidden) pauseT('left'); else { if(S.profile&&processMissed()&&tab==='today') renderMain(); } });
-window.addEventListener('blur',function(){ pauseT('left'); });
-window.addEventListener('pagehide',function(){ pauseT('left'); });
+/* a worker is throttled far less than page timers, so it keeps the clock honest in a background tab */
+try{ var tkw=new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(1)},500)'],{type:'text/javascript'}))); tkw.onmessage=tick; }catch(e){}
+document.addEventListener('visibilitychange',function(){ tick(); wakeSync(); if(!document.hidden&&S.profile&&processMissed()&&tab==='today') renderMain(); });
+function restoreTimer(){ var r=S.timer; if(!r||!S.profile||!subj(r.sid)){ S.timer=null; return; } var now=Date.now(), el=Math.max(0,now-r.startTs); T.sid=r.sid; T.block=r.block||1; T.total=r.total||0;
+  if(r.phase==='focus'){ if(el>=r.ms){ T.ms=r.ms; T.el=r.ms; T.fms=r.ms; T.phase='prompt'; T.running=false; S.timer=null; commit(); toast('Your focus block finished while you were away. Saved.'); } else { T.phase='focus'; T.ms=r.ms; T.el=el; T.fms=el; T.last=now; T.running=true; } }
+  else if(r.phase==='over'){ T.phase='over'; T.el=Math.min(el,10800000); T.fms=T.el; T.last=now; T.running=true; }
+  else if(r.phase==='break'){ if(el>=r.ms){ T.phase='breakdone'; T.running=false; S.timer=null; } else { T.phase='break'; T.ms=r.ms; T.el=el; T.last=now; T.running=true; T.quote=nextSubjectQuote(T.sid); } }
+  save(); wakeSync(); }
 
 var C=2*Math.PI*96;
 function uiTimer(){ if(!FR.time||!document.body.contains(FR.time)) return;
@@ -702,9 +713,6 @@ function uiFocus(){ if(!FR.controls||!document.body.contains(FR.controls)) retur
   else if((ph==='focus'||ph==='over')&&running){
     if(ph==='over') c.append(btn('Take break now','',takeBreak));
     c.append(btn(ph==='focus'?'Finish early':'End session','ghost',endSession));
-  } else if((ph==='focus'||ph==='over')&&!running){
-    c.append(el('div',{class:'notice'},el('span',{text:'Paused because you left this page. Your time so far is saved.'})));
-    c.append(el('div',{class:'row'},btn('Resume','',resumeT),btn('End session','ghost',endSession)));
   } else if(ph==='prompt'){
     c.append(el('p',{class:'muted',text:'Strong block. Your '+S.settings.focus+' minutes are saved.'}));
     c.append(el('div',{class:'row'},btn('Take '+S.settings.brk+' min break','',takeBreak),btn('Keep studying, break later','ghost',keepGoing),btn('End session','ghost',endSession)));
@@ -926,7 +934,7 @@ function viewFocus(){ var box=el('div',{class:'stack'}); if(!T.sid||!subj(T.sid)
   FR.controls=el('div',{class:'stack'}); box.append(FR.controls);
   box.append(stageBlock('focus',focusHint()));
   var td=secWhere(function(s){return s.day===today()});
-  box.append(el('p',{class:'muted small',style:'text-align:center',text:'Focused today: '+fmtDur(td)+'. A plain timer: start it, study, and take the break when the block ends.'+(S.settings.pauseLeave!==false?' It pauses if you leave this page.':'')}));
+  box.append(el('p',{class:'muted small',style:'text-align:center',text:'Focused today: '+fmtDur(td)+'. A plain timer: start it, study, and take the break when the block ends.' +' It keeps running if you switch apps or tabs.'}));
   var set=el('div',{class:'card stack',style:'gap:12px'});
   FR.len=el('input',{id:'f-len',type:'number',min:'1',max:'180',inputmode:'numeric',value:String(S.settings.focus)});
   FR.pre=[25,50,90,1].map(function(m){ return el('button',{class:'chip',type:'button',text:m===1?'1 (test)':String(m),onclick:function(){ S.settings.focus=m; FR.len.value=String(m); save(); startLabel(); }}); });
@@ -937,7 +945,6 @@ function viewFocus(){ var box=el('div',{class:'stack'}); if(!T.sid||!subj(T.sid)
   set.append(el('div',{class:'f'},el('span',{text:'Quick pick, minutes'}),el('div',{class:'chips'},FR.pre)),
     el('div',{class:'grid2'},el('label',{class:'f',for:'f-len'},'Focus block (1 to 180)',FR.len),el('label',{class:'f',for:'f-brk'},'Break (1 to 60)',FR.brk)),
     sw('s-snd','Sound effects','sound',function(){ if(!S.settings.sound) ambienceOff(); }),
-    sw('s-pl','Pause the timer when I leave this page','pauseLeave'),
     sw('s-amb','Soft focus ambience while the timer runs','ambience',function(){ if(S.settings.ambience&&T.running) ambienceOn(); else ambienceOff(); }));
   box.append(set); uiFocus(); return box; }
 
@@ -1233,8 +1240,7 @@ var SUBS=['One calm review at a time.','Come back stronger every day.','Small ho
 })();
 setFavicon();
 if(S.profile) processMissed();
+restoreTimer();
 render();
 })();
 </script>
-
-</body></html>
